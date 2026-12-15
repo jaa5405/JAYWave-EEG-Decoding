@@ -1,65 +1,59 @@
-# JAYWave · Cross-subject EEG decoding
+# JAYWave | Learning to read EEG across people
 
-**Neural Interfaces 2026 · Track 2** &nbsp; | &nbsp; [Research notes](docs/portfolio/experiments.md) · [Scoring example](score_example.py) · [Competition](https://github.com/neural-interfaces26/2026-competition)
+My background is in stretchable electrodes. In this project, I wanted to understand what happens after an electrode records a signal. **Can a model tell what someone is doing from four seconds of brain activity, even if it has never seen that person before?**
 
-Can a brain–computer interface recognize a mental task in someone it has never seen before? JAYWave studies how EEG classifiers behave when they encounter a new person, with a focus on failures that an average score can hide.
+I studied three tasks in the [Neural Interfaces 2026 challenge](https://github.com/neural-interfaces26/2026-competition) — imagining a movement, subtracting numbers mentally and thinking of related words. The hardest part was figuring out why a model could improve on average and still miss every imagined movement for one person.
 
-> **Official Sealed balanced accuracy · 60.00%**
-> Codabench submission `1049047`, 12 November 2026. The project associates this score with E117. The original server archive and checkpoint identity remain unverified.
+[Signal processing and model notes](docs/portfolio/experiments.md) · [Runnable scoring example](score_example.py)
 
-## From EEG to a prediction
+## 1. How does a continuous recording become a training example?
 
-A model receives a four-second window of scalp EEG and predicts one of three mental tasks. Windows arrive in chronological order. Each participant-session starts with fresh model state.
+I started with two files. One held the electrical signals recorded at the scalp. The other listed the times when participants were asked to begin a task. Matching those timestamps let me find the part of the recording associated with each instruction.
 
-```mermaid
-flowchart LR
-    A["41 EEG channels at 120 Hz"] --> B["One window of 480 samples per channel"]
-    B --> C["EEG classifier"]
-    C --> D["Motor imagery · MI"]
-    C --> E["Mental subtraction · SUB"]
-    C --> F["Word association · WORD"]
-```
+In the first exercise, I skipped half a second after each cue and took the next two seconds. At 500 samples per second, that gave me **1,000 values per channel**. With 41 channels, each example was a 41 × 1,000 array.
 
-The classifier sees EEG alone. The evaluator averages recall over the classes present in each participant × session × context cell, then gives each cell equal weight. This is **cell-mean balanced accuracy (BA)**.
+I then checked what a 1–40 Hz filter changed. Power near 50 Hz fell substantially, while the median change in the 8–13 Hz band was close to zero. That answered a signal-processing question. I still needed a separate test to find out whether a classifier could recognize the tasks.
 
-### Model design
+## 2. What changes when the model meets a new person?
 
-The E117 reference uses Sinc-based temporal filtering to learn frequency bands, followed by spatial processing and a three-class readout. A later study used separate frozen E125 encoders to test where task information transferred best. [Training and evaluation details](docs/portfolio/experiments.md)
+My first evaluation asked whether a model could recognize a familiar participant in another recording session. The challenge raised a harder question. What if the participant had never appeared in training?
 
-## When a better average hides a failure
+For that comparison I used the challenge input format — four seconds at 120 Hz, or **41 × 480 values**. I studied two ways of turning the same signals into a prediction.
 
-In a local pilot, expanding the training pool from five to nine people improved BA by **1.59 percentage points**. Both models still ranked motor imagery last on **all 64 motor imagery trials** from one held-out participant, P10.
+| Approach | What I learned to look for | Local balanced accuracy |
+|---|---|---:|
+| CSP + LDA | Which combinations of electrodes show different amounts of signal variation across tasks? | 32.68% |
+| EEGNet | Can a small neural network learn patterns over time and across electrodes together? | 40.87% |
 
-| Matched comparison | 5 training participants | 9 training participants |
+Both models were evaluated on the same 379 windows from people held out of training. EEGNet scored higher on this development set. I wanted to know which tasks it got right and whether the result held across people.
+
+## 3. What did the average hide?
+
+In a later experiment with a different model, the number of training participants increased from five to nine. The total number of training examples stayed fixed.
+
+| On the same 381 evaluation windows | 5 training participants | 9 training participants |
 |---|---:|---:|
-| Cell-mean BA | 41.38% | 42.97% |
-| P10 motor imagery recall | 0% | 0% |
-| P09 word association recall | 17.19% | 12.50% |
+| Average balanced accuracy | 41.38% | 42.97% |
+| Imagined movements recognized for one participant | **0 of 64** | **0 of 64** |
 
-The pilot used 381 matched windows from P09 and P10, session 1, four cells and seed 42. Both arms used 540 training windows per fit.
+I checked whether the correct answer had narrowly missed first place. **Both models ranked it last on all 64 trials.** That changed my next question. Could the model's internal features still distinguish imagined movement from the other tasks?
 
-### Was the information still in the features?
+## 4. Could the same features support a better decision?
 
-For P10, a scoring direction learned from another labeled run of the same person separated motor imagery from the other tasks much better than a direction learned from other participants.
+I compared two ways of reading the same features. One used examples from other people. The other used a separate recording from the same person, with the correct answers available.
 
-![P10 pairwise AUROC ranges. Frozen classifier 0.122–0.405, other participants 0.195–0.469, same person with labels 0.861–0.986.](docs/portfolio/mi-ranking.svg)
+![For one participant, motor imagery ranking ranged from 0.195 to 0.469 using other people and from 0.861 to 0.986 using a labeled recording from the same person.](docs/portfolio/mi-ranking.svg)
 
-This diagnostic required labels unavailable during prediction. Reversing the direction learned from other people helped P10 but hurt P09. A reliable way to choose the direction from EEG alone remains an open question.
+The chart measures how often a movement trial ranks ahead of a trial from another task. A score of 0.5 means chance-level ranking. For this participant, the features separated the tasks much better once the analysis had access to that person's labeled examples.
 
-### Would earlier features transfer better?
+That gave me a way to investigate the failure. It also exposed a practical limit. A new user might have no labeled recordings available. **How could a system tell when its decision rule is unreliable for a new person?** That's the question I'd take into a follow-up study.
 
-Across six held-out participants, the original E125 classifier outperformed both linear probes under two training seeds. The comparison used **1,521 matched windows and 16 cells per seed**.
+## Try the scoring example
 
-| E191 · Local cell-mean BA | Seed 42 | Seed 43 |
-|---|---:|---:|
-| Before spatial filtering | 41.11% | 39.83% |
-| Final representation | 54.62% | 53.14% |
-| Original classifier | **55.43%** | **55.29%** |
+Run `python score_example.py` with Python 3.9 or newer. The script uses synthetic predictions and the Python standard library.
 
-These exploratory studies reuse local participants. They establish no improvement over the official Sealed result.
+The same predictions score **93.33%** when pooled and **75.00%** when two recording conditions get equal weight. The larger recording contains only correct predictions. Pooling gives it more influence and makes the mistakes in the smaller recording easy to overlook.
 
-## Try the evaluation metric
+## Project context
 
-Run `python score_example.py` with Python 3.9 or newer. The [standalone example](score_example.py) uses synthetic labels to show why equally weighting cells can change the result. It includes a cell with an absent class.
-
-[Research notes](docs/portfolio/experiments.md) cover the training recipe, replay checks and negative findings. This portfolio reports aggregate results. It contains no recordings, model weights or submission archives. The scoring example illustrates the evaluation principle and does not reproduce the competition run.
+The official hidden evaluation recorded **60.00% balanced accuracy**. It used a separate population, so the local results above cannot be read as steps toward that score. [Evaluation details, additional experiments and limitations](docs/portfolio/experiments.md)
